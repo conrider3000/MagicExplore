@@ -457,7 +457,11 @@ pub fn hide_hwnd(hwnd_raw: isize) {
 /// Positions `main_hwnd` horizontally centered on the active cursor monitor,
 /// while anchoring its top `y` coordinate to the fixed 64px search bar center
 /// (`anchor_bar_phys_h`) so expanding the dropdown list grows strictly downwards.
-pub fn center_hwnd_on_active_monitor(main_hwnd_raw: isize, anchor_bar_phys_h: i32) {
+pub fn center_hwnd_on_active_monitor(
+    main_hwnd_raw: isize,
+    phys_w: i32,
+    anchor_bar_phys_h: i32,
+) {
     let hwnd = HWND(main_hwnd_raw as *mut _);
     unsafe {
         let mut pt = POINT::default();
@@ -468,24 +472,22 @@ pub fn center_hwnd_on_active_monitor(main_hwnd_raw: isize, anchor_bar_phys_h: i3
             ..Default::default()
         };
         if GetMonitorInfoW(hmon, &mut mi).as_bool() {
-            let mut rc = RECT::default();
-            let _ = GetWindowRect(hwnd, &mut rc);
-            let phys_w = (rc.right - rc.left).max(300);
+            let w = phys_w.max(300);
             let bar_h = anchor_bar_phys_h.max(64);
             let work = mi.rcWork;
             let work_w = work.right - work.left;
             let work_h = work.bottom - work.top;
 
-            let x = work.left + (work_w - phys_w) / 2;
+            let x = work.left + (work_w - w) / 2;
             let y = work.top + (work_h - bar_h) / 2;
             let _ = SetWindowPos(
                 hwnd,
                 HWND_TOPMOST,
                 x,
                 y,
-                0,
-                0,
-                SWP_NOSIZE | SWP_NOACTIVATE,
+                w,
+                bar_h,
+                SWP_NOACTIVATE,
             );
         }
     }

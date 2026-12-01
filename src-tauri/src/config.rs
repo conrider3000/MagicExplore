@@ -119,6 +119,14 @@ pub fn is_autostart_enabled() -> bool {
     false
 }
 
+/// Ensures that when autostart is enabled, the Windows Run registry entry points
+/// to the exact existing executable path (self-healing stale paths like `Magic Explore.exe`).
+pub fn sync_autostart_registry(enabled: bool) {
+    if enabled {
+        let _ = set_autostart_enabled(true);
+    }
+}
+
 pub fn set_autostart_enabled(enabled: bool) -> Result<(), String> {
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
     let (key, _) = hkcu

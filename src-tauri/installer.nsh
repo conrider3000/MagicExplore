@@ -10,7 +10,7 @@
   MessageBox MB_YESNO|MB_ICONINFORMATION "Configuração de Antivírus / Windows Defender:$\r$\n$\r$\nComo o Magic Explore intercepta o atalho global Win + Space nativamente e não possui certificado comercial pago da Microsoft, o Windows Defender pode acusar falso-positivo durante a instalação.$\r$\n$\r$\nDeseja adicionar automaticamente o Magic Explore nas exceções do Windows Defender agora? (Recomendado — abrirá a confirmação de Administrador)" /SD IDYES IDYES add_defender_exclusion IDNO skip_defender_exclusion
 
   add_defender_exclusion:
-    ExecShellWait "runas" "powershell.exe" '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command "Add-MpPreference -ExclusionPath \"$INSTDIR\", \"$APPDATA\Magic Explore\" -ExclusionProcess \"$INSTDIR\Magic Explore.exe\" -ErrorAction SilentlyContinue"' SW_HIDE
+    ExecShellWait "runas" "powershell.exe" '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command "Add-MpPreference -ExclusionPath \"$INSTDIR\", \"$APPDATA\Magic Explore\" -ExclusionProcess \"$INSTDIR\magic-explore.exe\" -ErrorAction SilentlyContinue"' SW_HIDE
 
   skip_defender_exclusion:
 !macroend
@@ -18,8 +18,8 @@
 !macro NSIS_HOOK_POSTINSTALL
   CreateDirectory "$APPDATA\Magic Explore"
 
-  ; Ativa iniciar junto com o Windows por padrão (com --autostart para abrir silencioso no boot)
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "MagicExplore" '"$INSTDIR\Magic Explore.exe" --autostart'
+  ; Ativa iniciar junto com o Windows por padrão (caminho real do binário Tauri: magic-explore.exe)
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "MagicExplore" '"$INSTDIR\magic-explore.exe" --autostart'
 
   ; Atualiza o cache de ícones do Windows Explorer para exibir a nova logo imediatamente
   nsExec::ExecToLog 'ie4uinit.exe -show'

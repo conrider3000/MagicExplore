@@ -9,7 +9,8 @@ use apps::{
     shell_open, AppEntry,
 };
 use config::{
-    check_windows_conflict, load_config, save_config, set_autostart_enabled, AppConfig, HotkeySpec,
+    check_windows_conflict, load_config, save_config, set_autostart_enabled,
+    sync_autostart_registry, AppConfig, HotkeySpec,
 };
 use serde::Serialize;
 use std::collections::HashMap;
@@ -69,9 +70,12 @@ fn get_hwnd(win: &WebviewWindow) -> Option<isize> {
     win.hwnd().ok().map(|h| h.0 as isize)
 }
 
-fn anchor_bar_physical_height(win: &WebviewWindow) -> i32 {
+fn anchor_bar_physical_dims(win: &WebviewWindow) -> (i32, i32) {
     let scale = win.scale_factor().unwrap_or(1.0);
-    (64.0 * scale).round() as i32
+    (
+        (680.0 * scale).round() as i32,
+        (64.0 * scale).round() as i32,
+    )
 }
 
 fn sync_backdrop_window(app: &AppHandle, show: bool) {
@@ -106,16 +110,17 @@ fn show_main_bar(app: &AppHandle, open_settings: bool) {
         cfg.opaque_backdrop
     };
 
-    let bar_phys_h = anchor_bar_physical_height(&win);
+    let (bar_phys_w, bar_phys_h) = anchor_bar_physical_dims(&win);
+    let _ = win.set_size(Size::Logical(LogicalSize::new(680.0, 64.0)));
     if let Some(hwnd) = get_hwnd(&win) {
-        win32_hooks::center_hwnd_on_active_monitor(hwnd, bar_phys_h);
+        win32_hooks::center_hwnd_on_active_monitor(hwnd, bar_phys_w, bar_phys_h);
     }
 
     let _ = win.show();
     win32_hooks::set_bar_visible(true);
 
     if let Some(hwnd) = get_hwnd(&win) {
-        win32_hooks::center_hwnd_on_active_monitor(hwnd, bar_phys_h);
+        win32_hooks::center_hwnd_on_active_monitor(hwnd, bar_phys_w, bar_phys_h);
         win32_hooks::apply_window_rounding(hwnd, 18);
     }
 
@@ -219,10 +224,9 @@ fn refresh_apps(app: AppHandle, state: State<'_, AppState>) -> usize {
 fn set_window_height(app: AppHandle, height: f64) {
     let clamped = height.clamp(64.0, 560.0);
     if let Some(win) = app.get_webview_window("main") {
-        let bar_phys_h = anchor_bar_physical_height(&win);
+        // Resize in-place (SWP_NOMOVE) so the top-left of the centered bar NEVER shifts upward
         let _ = win.set_size(Size::Logical(LogicalSize::new(680.0, clamped)));
         if let Some(hwnd) = get_hwnd(&win) {
-            win32_hooks::center_hwnd_on_active_monitor(hwnd, bar_phys_h);
             win32_hooks::apply_window_rounding(hwnd, 18);
         }
     }
@@ -379,6 +383,8 @@ fn main() {
 
     let is_autostart_launch = std::env::args().any(|a| a == "--autostart");
     let initial_cfg = load_config();
+    // Self-heal Windows startup registry path whenever autostart is enabled
+    sync_autostart_registry(initial_cfg.autostart);
     let cached = load_cached_apps();
     let initial_apps = if cached.is_empty() {
         index_shortcuts_only(&HashMap::new())
