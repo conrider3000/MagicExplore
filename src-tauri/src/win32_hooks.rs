@@ -92,6 +92,10 @@ pub fn set_bar_visible(visible: bool) {
     BAR_VISIBLE.store(visible, Ordering::Relaxed);
 }
 
+pub fn is_bar_visible() -> bool {
+    BAR_VISIBLE.load(Ordering::Relaxed)
+}
+
 pub fn set_admin_toast_enabled(enabled: bool) {
     SHOW_ADMIN_TOAST.store(enabled, Ordering::Relaxed);
 }

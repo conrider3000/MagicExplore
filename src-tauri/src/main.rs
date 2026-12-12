@@ -25,16 +25,21 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Emitter, LogicalSize, Manager, Size, State, WebviewWindow, WindowEvent};
 use window_vibrancy::apply_acrylic;
 use windows::core::HSTRING;
-use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
-use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
+use windows::Win32::System::Threading::{
+    CreateEventW, CreateMutexW, OpenEventW, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE,
+    INFINITE,
+};
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
+const TOGGLE_EVENT_NAME: &str = "Local\\MagicExploreToggleEvent_v1_1_2";
 const EMBEDDED_APP_ICON: &[u8] = include_bytes!("../icons/128x128.png");
 
 struct AppState {
     config: Mutex<AppConfig>,
     apps: Mutex<Vec<AppEntry>>,
     last_opened_ms: AtomicU64,
+    last_hidden_ms: AtomicU64,
     toast_seq: AtomicU64,
 }
 
@@ -139,9 +144,18 @@ fn show_main_bar(app: &AppHandle, open_settings: bool) {
 }
 
 fn hide_main_bar(app: &AppHandle) {
+    let was_visible = win32_hooks::is_bar_visible()
+        || app
+            .get_webview_window("main")
+            .and_then(|w| w.is_visible().ok())
+            .unwrap_or(false);
     win32_hooks::set_bar_visible(false);
     win32_hooks::set_capture_mode(false);
     sync_backdrop_window(app, false);
+    if was_visible {
+        let state = app.state::<AppState>();
+        state.last_hidden_ms.store(now_ms(), Ordering::Relaxed);
+    }
     if let Some(win) = app.get_webview_window("main") {
         if let Some(hwnd) = get_hwnd(&win) {
             win32_hooks::hide_hwnd(hwnd);
@@ -154,11 +168,22 @@ fn toggle_main_bar(app: &AppHandle) {
     let Some(win) = app.get_webview_window("main") else {
         return;
     };
-    if win.is_visible().unwrap_or(false) {
+    if win32_hooks::is_bar_visible() || win.is_visible().unwrap_or(false) {
         hide_main_bar(app);
     } else {
         show_main_bar(app, false);
     }
+}
+
+fn toggle_from_click(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let since_hidden = now_ms().saturating_sub(state.last_hidden_ms.load(Ordering::Relaxed));
+    // If clicking the tray icon or taskbar/desktop shortcut just caused Focused(false) to hide the bar,
+    // keep it closed instead of immediately reopening it.
+    if since_hidden < 450 {
+        return;
+    }
+    toggle_main_bar(app);
 }
 
 fn trigger_background_app_refresh(app: AppHandle) {
@@ -375,13 +400,52 @@ fn ensure_single_instance() -> bool {
     }
 }
 
+fn try_signal_running_instance(should_toggle: bool) -> bool {
+    let ev_name = HSTRING::from(TOGGLE_EVENT_NAME);
+    unsafe {
+        if let Ok(ev) = OpenEventW(EVENT_MODIFY_STATE, false, &ev_name) {
+            if should_toggle {
+                let _ = SetEvent(ev);
+            }
+            let _ = CloseHandle(ev);
+            return true;
+        }
+    }
+    false
+}
+
+fn start_shortcut_toggle_listener(app: AppHandle) {
+    std::thread::Builder::new()
+        .name("magic-explore-toggle-listener".to_string())
+        .spawn(move || unsafe {
+            let ev_name = HSTRING::from(TOGGLE_EVENT_NAME);
+            let Ok(ev) = CreateEventW(None, false, false, &ev_name) else {
+                return;
+            };
+            loop {
+                let wait = WaitForSingleObject(ev, INFINITE);
+                if wait.0 == 0 {
+                    toggle_from_click(&app);
+                } else {
+                    break;
+                }
+            }
+            let _ = CloseHandle(ev);
+        })
+        .ok();
+}
+
 fn main() {
+    let is_autostart_launch = std::env::args().any(|a| a == "--autostart");
+    if try_signal_running_instance(!is_autostart_launch) {
+        return;
+    }
+
     terminate_previous_instances();
     if !ensure_single_instance() {
         return;
     }
 
-    let is_autostart_launch = std::env::args().any(|a| a == "--autostart");
     let initial_cfg = load_config();
     // Self-heal Windows startup registry path whenever autostart is enabled
     sync_autostart_registry(initial_cfg.autostart);
@@ -396,6 +460,7 @@ fn main() {
         config: Mutex::new(initial_cfg.clone()),
         apps: Mutex::new(initial_apps),
         last_opened_ms: AtomicU64::new(0),
+        last_hidden_ms: AtomicU64::new(0),
         toast_seq: AtomicU64::new(0),
     };
 
@@ -490,7 +555,7 @@ fn main() {
                         ..
                     } = event
                     {
-                        toggle_main_bar(tray.app_handle());
+                        toggle_from_click(tray.app_handle());
                     }
                 });
 
@@ -498,6 +563,8 @@ fn main() {
                 tray_builder = tray_builder.icon(ic);
             }
             tray_builder.build(app)?;
+
+            start_shortcut_toggle_listener(app_handle.clone());
 
             let (tx, rx) = mpsc::channel::<win32_hooks::HookEvent>();
             let hotkey_active = initial_cfg.consent_asked && initial_cfg.hotkey_authorized;
