@@ -23,7 +23,6 @@ use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, LogicalSize, Manager, Size, State, WebviewWindow, WindowEvent};
-use window_vibrancy::apply_acrylic;
 use windows::core::HSTRING;
 use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
 use windows::Win32::System::Threading::{
@@ -32,14 +31,17 @@ use windows::Win32::System::Threading::{
 };
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
-const TOGGLE_EVENT_NAME: &str = "Local\\MagicExploreToggleEvent_v2_0_0";
+const TOGGLE_EVENT_NAME: &str = "Local\\MagicExploreToggleEvent_v2_0_1";
 const EMBEDDED_APP_ICON: &[u8] = include_bytes!("../icons/128x128.png");
+const WINDOW_LOGICAL_WIDTH: f64 = 720.0;
+const WINDOW_BASE_LOGICAL_HEIGHT: f64 = 104.0;
 
 struct AppState {
     config: Mutex<AppConfig>,
     apps: Mutex<Vec<AppEntry>>,
     last_opened_ms: AtomicU64,
     last_hidden_ms: AtomicU64,
+    last_blur_hide_ms: AtomicU64,
     toast_seq: AtomicU64,
 }
 
@@ -78,8 +80,8 @@ fn get_hwnd(win: &WebviewWindow) -> Option<isize> {
 fn anchor_bar_physical_dims(win: &WebviewWindow) -> (i32, i32) {
     let scale = win.scale_factor().unwrap_or(1.0);
     (
-        (680.0 * scale).round() as i32,
-        (64.0 * scale).round() as i32,
+        (WINDOW_LOGICAL_WIDTH * scale).round() as i32,
+        (WINDOW_BASE_LOGICAL_HEIGHT * scale).round() as i32,
     )
 }
 
@@ -116,9 +118,13 @@ fn show_main_bar(app: &AppHandle, open_settings: bool) {
     };
 
     let (bar_phys_w, bar_phys_h) = anchor_bar_physical_dims(&win);
-    let _ = win.set_size(Size::Logical(LogicalSize::new(680.0, 64.0)));
+    let _ = win.set_size(Size::Logical(LogicalSize::new(
+        WINDOW_LOGICAL_WIDTH,
+        WINDOW_BASE_LOGICAL_HEIGHT,
+    )));
     if let Some(hwnd) = get_hwnd(&win) {
         win32_hooks::center_hwnd_on_active_monitor(hwnd, bar_phys_w, bar_phys_h);
+        win32_hooks::clear_dwm_frame_border(hwnd);
     }
 
     let _ = win.show();
@@ -126,7 +132,6 @@ fn show_main_bar(app: &AppHandle, open_settings: bool) {
 
     if let Some(hwnd) = get_hwnd(&win) {
         win32_hooks::center_hwnd_on_active_monitor(hwnd, bar_phys_w, bar_phys_h);
-        win32_hooks::apply_window_rounding(hwnd, 18);
     }
 
     sync_backdrop_window(app, use_opaque);
@@ -143,7 +148,7 @@ fn show_main_bar(app: &AppHandle, open_settings: bool) {
     }
 }
 
-fn hide_main_bar(app: &AppHandle) {
+fn hide_main_bar(app: &AppHandle, from_blur: bool) {
     let was_visible = win32_hooks::is_bar_visible()
         || app
             .get_webview_window("main")
@@ -153,8 +158,12 @@ fn hide_main_bar(app: &AppHandle) {
     win32_hooks::set_capture_mode(false);
     sync_backdrop_window(app, false);
     if was_visible {
+        let now = now_ms();
         let state = app.state::<AppState>();
-        state.last_hidden_ms.store(now_ms(), Ordering::Relaxed);
+        state.last_hidden_ms.store(now, Ordering::Relaxed);
+        if from_blur {
+            state.last_blur_hide_ms.store(now, Ordering::Relaxed);
+        }
     }
     if let Some(win) = app.get_webview_window("main") {
         if let Some(hwnd) = get_hwnd(&win) {
@@ -168,18 +177,27 @@ fn toggle_main_bar(app: &AppHandle) {
     let Some(win) = app.get_webview_window("main") else {
         return;
     };
-    if win32_hooks::is_bar_visible() || win.is_visible().unwrap_or(false) {
-        hide_main_bar(app);
-    } else {
-        show_main_bar(app, false);
+    let is_open = win32_hooks::is_bar_visible() || win.is_visible().unwrap_or(false);
+    if is_open {
+        hide_main_bar(app, false);
+        return;
     }
+
+    // If Windows transiently fired Focused(false) right as the user pressed Win+Space to close the bar,
+    // keep it closed instead of immediately reopening it.
+    let state = app.state::<AppState>();
+    let since_blur = now_ms().saturating_sub(state.last_blur_hide_ms.load(Ordering::Relaxed));
+    if since_blur < 380 {
+        state.last_blur_hide_ms.store(0, Ordering::Relaxed);
+        return;
+    }
+
+    show_main_bar(app, false);
 }
 
 fn toggle_from_click(app: &AppHandle) {
     let state = app.state::<AppState>();
     let since_hidden = now_ms().saturating_sub(state.last_hidden_ms.load(Ordering::Relaxed));
-    // If clicking the tray icon or taskbar/desktop shortcut just caused Focused(false) to hide the bar,
-    // keep it closed instead of immediately reopening it.
     if since_hidden < 450 {
         return;
     }
@@ -247,19 +265,16 @@ fn refresh_apps(app: AppHandle, state: State<'_, AppState>) -> usize {
 
 #[tauri::command]
 fn set_window_height(app: AppHandle, height: f64) {
-    let clamped = height.clamp(64.0, 560.0);
+    let clamped = height.clamp(WINDOW_BASE_LOGICAL_HEIGHT, 600.0);
     if let Some(win) = app.get_webview_window("main") {
         // Resize in-place (SWP_NOMOVE) so the top-left of the centered bar NEVER shifts upward
-        let _ = win.set_size(Size::Logical(LogicalSize::new(680.0, clamped)));
-        if let Some(hwnd) = get_hwnd(&win) {
-            win32_hooks::apply_window_rounding(hwnd, 18);
-        }
+        let _ = win.set_size(Size::Logical(LogicalSize::new(WINDOW_LOGICAL_WIDTH, clamped)));
     }
 }
 
 #[tauri::command]
 fn hide_main_window(app: AppHandle) {
-    hide_main_bar(&app);
+    hide_main_bar(&app, false);
 }
 
 #[tauri::command]
@@ -274,19 +289,19 @@ fn launch_app(app: AppHandle, state: State<'_, AppState>, app_id: String) -> Res
     let Some(target) = target else {
         return Err("Aplicativo não encontrado no índice.".to_string());
     };
-    hide_main_bar(&app);
+    hide_main_bar(&app, false);
     shell_open(&target)
 }
 
 #[tauri::command]
 fn search_explorer(app: AppHandle, query: String) -> Result<(), String> {
-    hide_main_bar(&app);
+    hide_main_bar(&app, false);
     open_explorer_search(&query)
 }
 
 #[tauri::command]
 fn search_web(app: AppHandle, query: String) -> Result<(), String> {
-    hide_main_bar(&app);
+    hide_main_bar(&app, false);
     open_web_search(&query)
 }
 
@@ -425,7 +440,10 @@ fn start_shortcut_toggle_listener(app: AppHandle) {
             loop {
                 let wait = WaitForSingleObject(ev, INFINITE);
                 if wait.0 == 0 {
-                    toggle_from_click(&app);
+                    let app_main = app.clone();
+                    let _ = app.run_on_main_thread(move || {
+                        toggle_from_click(&app_main);
+                    });
                 } else {
                     break;
                 }
@@ -461,6 +479,7 @@ fn main() {
         apps: Mutex::new(initial_apps),
         last_opened_ms: AtomicU64::new(0),
         last_hidden_ms: AtomicU64::new(0),
+        last_blur_hide_ms: AtomicU64::new(0),
         toast_seq: AtomicU64::new(0),
     };
 
@@ -492,13 +511,13 @@ fn main() {
                     let app = window.app_handle();
                     let state = app.state::<AppState>();
                     let elapsed = now_ms().saturating_sub(state.last_opened_ms.load(Ordering::Relaxed));
-                    if elapsed > 180 {
-                        hide_main_bar(app);
+                    if elapsed > 220 {
+                        hide_main_bar(app, true);
                     }
                 }
                 WindowEvent::CloseRequested { api, .. } => {
                     api.prevent_close();
-                    hide_main_bar(window.app_handle());
+                    hide_main_bar(window.app_handle(), false);
                 }
                 _ => {}
             }
@@ -511,9 +530,8 @@ fn main() {
                 if let Some(ref ic) = embedded_icon {
                     let _ = main_win.set_icon(ic.clone());
                 }
-                let _ = apply_acrylic(&main_win, Some((20, 20, 25, 175)));
                 if let Some(hwnd) = get_hwnd(&main_win) {
-                    win32_hooks::apply_window_rounding(hwnd, 18);
+                    win32_hooks::clear_dwm_frame_border(hwnd);
                 }
             }
 
@@ -526,7 +544,7 @@ fn main() {
             if let Some(toast_win) = app.get_webview_window("admin-toast") {
                 if let Some(hwnd) = get_hwnd(&toast_win) {
                     win32_hooks::configure_toast_ex_styles(hwnd);
-                    win32_hooks::apply_window_rounding(hwnd, 24);
+                    win32_hooks::clear_dwm_frame_border(hwnd);
                 }
             }
 
@@ -594,10 +612,16 @@ fn main() {
                     while let Ok(evt) = rx.recv() {
                         match evt {
                             win32_hooks::HookEvent::ToggleBar => {
-                                toggle_main_bar(&hook_app);
+                                let app_main = hook_app.clone();
+                                let _ = hook_app.run_on_main_thread(move || {
+                                    toggle_main_bar(&app_main);
+                                });
                             }
                             win32_hooks::HookEvent::HideBar => {
-                                hide_main_bar(&hook_app);
+                                let app_main = hook_app.clone();
+                                let _ = hook_app.run_on_main_thread(move || {
+                                    hide_main_bar(&app_main, false);
+                                });
                             }
                             win32_hooks::HookEvent::CaptureCancelled => {
                                 let _ = hook_app.emit("hotkey-capture-cancelled", ());

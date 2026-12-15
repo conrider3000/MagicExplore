@@ -3,6 +3,7 @@ const { listen } = window.__TAURI__.event;
 
 const ENTER_DOUBLE_WINDOW_MS = 280;
 const BASE_BAR_HEIGHT = 64;
+const WINDOW_SHADOW_PAD_Y = 40; // 20px top + 20px bottom transparent margin for smooth drop shadow
 
 const searchView = document.getElementById("search-view");
 const settingsView = document.getElementById("settings-view");
@@ -61,11 +62,11 @@ function escapeHtml(text) {
     .replace(/"/g, "&quot;");
 }
 
-function setWindowHeight(height, force = false) {
-  const rounded = Math.round(height);
-  if (!force && rounded === lastRequestedHeight) return;
-  lastRequestedHeight = rounded;
-  invoke("set_window_height", { height: rounded }).catch(() => {});
+function setWindowHeight(cardHeight, force = false) {
+  const totalHeight = Math.round(cardHeight + WINDOW_SHADOW_PAD_Y);
+  if (!force && totalHeight === lastRequestedHeight) return;
+  lastRequestedHeight = totalHeight;
+  invoke("set_window_height", { height: totalHeight }).catch(() => {});
 }
 
 function updateDynamicHeight(force = false) {
@@ -464,6 +465,14 @@ conflictConfirmBtn.addEventListener("click", async () => {
   if (action && action.onConfirm) await action.onConfirm();
 });
 
+// Clicking on the transparent outer shadow padding closes the bar naturally
+document.body.addEventListener("mousedown", (e) => {
+  if (e.target === document.body) {
+    clearEnterTimer();
+    invoke("hide_main_window").catch(() => {});
+  }
+});
+
 window.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
     e.preventDefault();
@@ -476,6 +485,14 @@ window.addEventListener("keydown", (e) => {
     if (!conflictModal.classList.contains("hidden")) {
       hideConflictModal();
     }
+    clearEnterTimer();
+    invoke("hide_main_window").catch(() => {});
+    return;
+  }
+
+  // Fallback toggle if Win+Space ever reaches WebView while bar is focused
+  if (!isRecordingHotkey && e.metaKey && e.code === "Space") {
+    e.preventDefault();
     clearEnterTimer();
     invoke("hide_main_window").catch(() => {});
   }

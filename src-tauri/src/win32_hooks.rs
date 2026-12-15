@@ -3,11 +3,10 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{mpsc, OnceLock};
 use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+    DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
 };
 use windows::Win32::Graphics::Gdi::{
-    CreateRoundRectRgn, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, SetWindowRgn,
-    MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
 use windows::Win32::System::Threading::{
@@ -201,6 +200,10 @@ unsafe extern "system" fn keyboard_hook_proc(
     let vk = kbd.vkCode;
 
     if is_modifier_vk(vk) {
+        if is_up {
+            // Never leave trigger stuck if user released Win/Alt/Ctrl before Space
+            TRIGGER_HELD.store(false, Ordering::Relaxed);
+        }
         return CallNextHookEx(None, code, wparam, lparam);
     }
 
@@ -376,28 +379,25 @@ unsafe fn is_process_elevated(pid: u32) -> bool {
     elevated
 }
 
-pub fn apply_window_rounding(hwnd_raw: isize, radius: i32) {
+/// Disables Windows 11 DWM border & default 8px corner clip on borderless transparent windows
+/// so CSS anti-aliased `border-radius: 20px` and soft ambient drop shadows render cleanly.
+pub fn clear_dwm_frame_border(hwnd_raw: isize) {
     let hwnd = HWND(hwnd_raw as *mut _);
     unsafe {
-        let pref = DWMWCP_ROUND;
-        let dwm_res = DwmSetWindowAttribute(
+        let no_color: u32 = 0xFFFF_FFFE; // DWMWA_COLOR_NONE
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            &no_color as *const _ as *const _,
+            std::mem::size_of_val(&no_color) as u32,
+        );
+        let pref = DWMWCP_DONOTROUND;
+        let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_WINDOW_CORNER_PREFERENCE,
             &pref as *const _ as *const _,
             std::mem::size_of_val(&pref) as u32,
         );
-
-        if dwm_res.is_err() {
-            let mut rc = RECT::default();
-            if GetWindowRect(hwnd, &mut rc).is_ok() {
-                let w = rc.right - rc.left;
-                let h = rc.bottom - rc.top;
-                let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, radius * 2, radius * 2);
-                if !rgn.is_invalid() {
-                    let _ = SetWindowRgn(hwnd, rgn, true);
-                }
-            }
-        }
     }
 }
 

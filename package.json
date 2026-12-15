@@ -1,6 +1,6 @@
 {
   "name": "magic-explore",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "Barra de busca flutuante para Windows 10 e 11",
   "private": true,
   "scripts": {
