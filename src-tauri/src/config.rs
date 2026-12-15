@@ -2,9 +2,11 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
 use winreg::enums::*;
-use winreg::RegKey;
+use winreg::{RegKey, RegValue};
 
 const RUN_KEY_PATH: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const STARTUP_APPROVED_PATH: &str =
+    r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 const RUN_VALUE_NAME: &str = "MagicExplore";
 
 fn default_true() -> bool {
@@ -112,15 +114,33 @@ pub fn save_config(cfg: &AppConfig) -> Result<(), String> {
 
 pub fn is_autostart_enabled() -> bool {
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-    if let Ok(key) = hkcu.open_subkey_with_flags(RUN_KEY_PATH, KEY_READ) {
-        let val: Result<String, _> = key.get_value(RUN_VALUE_NAME);
-        return val.map(|s| !s.trim().is_empty()).unwrap_or(false);
+    let run_exists = hkcu
+        .open_subkey_with_flags(RUN_KEY_PATH, KEY_READ)
+        .ok()
+        .and_then(|key| key.get_value::<String, _>(RUN_VALUE_NAME).ok())
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+
+    if !run_exists {
+        return false;
     }
-    false
+
+    // Check if disabled in Windows Task Manager Startup Apps (odd first byte = disabled)
+    if let Ok(sa_key) = hkcu.open_subkey_with_flags(STARTUP_APPROVED_PATH, KEY_READ) {
+        if let Ok(raw) = sa_key.get_raw_value(RUN_VALUE_NAME) {
+            if let Some(&first_byte) = raw.bytes.first() {
+                if first_byte % 2 != 0 {
+                    return false;
+                }
+            }
+        }
+    }
+
+    true
 }
 
 /// Ensures that when autostart is enabled, the Windows Run registry entry points
-/// to the exact existing executable path (self-healing stale paths like `Magic Explore.exe`).
+/// to the exact existing executable path and is enabled in StartupApproved.
 pub fn sync_autostart_registry(enabled: bool) {
     if enabled {
         let _ = set_autostart_enabled(true);
@@ -138,6 +158,15 @@ pub fn set_autostart_enabled(enabled: bool) -> Result<(), String> {
         let quoted = format!("\"{}\" --autostart", exe.display());
         key.set_value(RUN_VALUE_NAME, &quoted)
             .map_err(|e| format!("Falha ao gravar autostart: {e}"))?;
+
+        // Ensure Task Manager StartupApproved marks MagicExplore as Enabled (0x02)
+        if let Ok((sa_key, _)) = hkcu.create_subkey(STARTUP_APPROVED_PATH) {
+            let enabled_bytes = RegValue {
+                bytes: vec![0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                vtype: REG_BINARY,
+            };
+            let _ = sa_key.set_raw_value(RUN_VALUE_NAME, &enabled_bytes);
+        }
     } else {
         let _ = key.delete_value(RUN_VALUE_NAME);
     }

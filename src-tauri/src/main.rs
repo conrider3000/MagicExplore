@@ -32,7 +32,7 @@ use windows::Win32::System::Threading::{
 };
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
-const TOGGLE_EVENT_NAME: &str = "Local\\MagicExploreToggleEvent_v1_1_2";
+const TOGGLE_EVENT_NAME: &str = "Local\\MagicExploreToggleEvent_v2_0_0";
 const EMBEDDED_APP_ICON: &[u8] = include_bytes!("../icons/128x128.png");
 
 struct AppState {
@@ -537,32 +537,41 @@ fn main() {
             let quit_item = MenuItem::with_id(app, "quit", "Sair", true, None::<&str>)?;
             let tray_menu = Menu::with_items(app, &[&open_item, &settings_item, &refresh_item, &sep, &quit_item])?;
 
-            let mut tray_builder = TrayIconBuilder::new()
-                .menu(&tray_menu)
-                .tooltip("Magic Explore")
-                .show_menu_on_left_click(false)
-                .on_menu_event(|app, event| match event.id.as_ref() {
-                    "open" => show_main_bar(app, false),
-                    "settings" => show_main_bar(app, true),
-                    "refresh" => trigger_background_app_refresh(app.clone()),
-                    "quit" => app.exit(0),
-                    _ => {}
-                })
-                .on_tray_icon_event(|tray, event| {
-                    if let TrayIconEvent::Click {
-                        button: MouseButton::Left,
-                        button_state: MouseButtonState::Up,
-                        ..
-                    } = event
-                    {
-                        toggle_from_click(tray.app_handle());
-                    }
-                });
-
-            if let Some(ic) = embedded_icon.or_else(|| app.default_window_icon().cloned()) {
-                tray_builder = tray_builder.icon(ic);
+            let tray_icon = embedded_icon.or_else(|| app.default_window_icon().cloned());
+            // Retry tray icon registration during early Windows logon while Explorer shell initializes
+            let max_attempts = if is_autostart_launch { 6 } else { 2 };
+            for attempt in 0..max_attempts {
+                let mut tray_builder = TrayIconBuilder::new()
+                    .menu(&tray_menu)
+                    .tooltip("Magic Explore")
+                    .show_menu_on_left_click(false)
+                    .on_menu_event(|app, event| match event.id.as_ref() {
+                        "open" => show_main_bar(app, false),
+                        "settings" => show_main_bar(app, true),
+                        "refresh" => trigger_background_app_refresh(app.clone()),
+                        "quit" => app.exit(0),
+                        _ => {}
+                    })
+                    .on_tray_icon_event(|tray, event| {
+                        if let TrayIconEvent::Click {
+                            button: MouseButton::Left,
+                            button_state: MouseButtonState::Up,
+                            ..
+                        } = event
+                        {
+                            toggle_from_click(tray.app_handle());
+                        }
+                    });
+                if let Some(ref ic) = tray_icon {
+                    tray_builder = tray_builder.icon(ic.clone());
+                }
+                if tray_builder.build(app).is_ok() {
+                    break;
+                }
+                if attempt + 1 < max_attempts {
+                    std::thread::sleep(Duration::from_millis(800));
+                }
             }
-            tray_builder.build(app)?;
 
             start_shortcut_toggle_listener(app_handle.clone());
 

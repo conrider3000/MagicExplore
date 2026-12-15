@@ -20,6 +20,8 @@
 
   ; Ativa iniciar junto com o Windows por padrão (caminho real do binário Tauri: magic-explore.exe)
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "MagicExplore" '"$INSTDIR\magic-explore.exe" --autostart'
+  ; Remove eventual bloqueio antigo no StartupApproved do Gerenciador de Tarefas
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "MagicExplore"
 
   ; Atualiza o cache de ícones do Windows Explorer para exibir a nova logo imediatamente
   nsExec::ExecToLog 'ie4uinit.exe -show'
@@ -54,5 +56,6 @@
   nsExec::ExecToLog 'taskkill /F /IM "Magic Explore.exe"'
   nsExec::ExecToLog 'taskkill /F /IM "magic-explore.exe"'
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "MagicExplore"
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "MagicExplore"
   RMDir /r "$APPDATA\Magic Explore"
 !macroend
